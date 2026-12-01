@@ -959,8 +959,8 @@
         </div>
 
         <div class="flex items-center gap-2">
-          <button onclick="manualSaveAllChanges()" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-jungle-950 text-xs sm:text-sm font-extrabold shadow">
-            💾 Simpan Perubahan
+          <button onclick="manualSaveAllChanges(true)" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-jungle-950 text-xs sm:text-sm font-extrabold shadow" title="Simpan & Unduh file HTML dengan materi terbaru agar permanen">
+            💾 Simpan Perubahan (Permanen)
           </button>
           <button onclick="navigateToLandingKeepSession()" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-xs sm:text-sm font-bold">
             🏠 Lihat Beranda (Sesi Tetap Aktif)
@@ -1815,15 +1815,30 @@
 
     function loadAppState() {
       try {
-        // 1. Cek jika ada data tersimpan di dalam tag script khusus (hasil ekspor/edit dokumen)
+        // 1. Prioritas utama: data tertanam di dalam file HTML (hasil Simpan Permanen)
         const embeddedEl = document.getElementById('embeddedAppStateData');
         if (embeddedEl && embeddedEl.textContent.trim()) {
           const embeddedParsed = JSON.parse(embeddedEl.textContent.trim());
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(embeddedParsed));
-          return embeddedParsed;
+          return {
+            ...JSON.parse(JSON.stringify(DEFAULT_STATE)),
+            ...embeddedParsed,
+            session: embeddedParsed.session || DEFAULT_STATE.session,
+            settings: { ...DEFAULT_STATE.settings, ...(embeddedParsed.settings || {}) }
+          };
         }
 
-        // 2. Muat dari localStorage
+        // 2. Cadangan lintas-reload di tab yang sama (window.name)
+        if (typeof window.name === 'string' && window.name.startsWith('KP_STATE:')) {
+          const winParsed = JSON.parse(window.name.slice(9));
+          return {
+            ...JSON.parse(JSON.stringify(DEFAULT_STATE)),
+            ...winParsed,
+            session: winParsed.session || DEFAULT_STATE.session,
+            settings: { ...DEFAULT_STATE.settings, ...(winParsed.settings || {}) }
+          };
+        }
+
+        // 3. Muat dari localStorage jika tersedia
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return JSON.parse(JSON.stringify(DEFAULT_STATE));
         const parsed = JSON.parse(raw);
@@ -1840,11 +1855,23 @@
 
     function saveAppState() {
       try {
-        const serialized = JSON.stringify(appState);
-        localStorage.setItem(STORAGE_KEY, serialized);
+        // Simpan state tanpa sesi sementara yang mengganggu portabilitas
+        const stateToPersist = {
+          ...appState
+        };
+        const serialized = JSON.stringify(stateToPersist);
+
+        // Simpan ke window.name (bertahan saat reload iframe)
         window.name = 'KP_STATE:' + serialized;
 
-        // Sinkronkan juga ke tag embeddedAppStateData di DOM agar ikut tersimpan jika file HTML diekspor/disimpan
+        // Simpan ke localStorage
+        try {
+          localStorage.setItem(STORAGE_KEY, serialized);
+        } catch (storageErr) {
+          console.warn('localStorage penuh atau dibatasi iframe:', storageErr);
+        }
+
+        // Sinkronkan ke tag script #embeddedAppStateData di dalam dokumen
         let embeddedEl = document.getElementById('embeddedAppStateData');
         if (!embeddedEl) {
           embeddedEl = document.createElement('script');
@@ -1854,16 +1881,56 @@
         }
         embeddedEl.textContent = serialized;
       } catch (e) {
-        console.warn('Storage quota warning:', e);
-        showToast('Peringatan: Ukuran file unggahan terlalu besar untuk penyimpanan lokal browser. Gunakan tautan URL/Google Drive.', 'error');
+        console.warn('Storage warning:', e);
       }
     }
 
-    function manualSaveAllChanges() {
+    function manualSaveAllChanges(downloadHtmlFile = false) {
       saveAppState();
       updateHeaderSessionUI();
       renderLandingMaterials();
-      showToast('Semua perubahan pengaturan, materi, dan paket soal berhasil disimpan!', 'success');
+
+      if (downloadHtmlFile) {
+        // Hasilkan file HTML mandiri dengan seluruh materi & paket soal tertanam di dalamnya
+        const cloneDoc = document.documentElement.cloneNode(true);
+        // Pastikan modal tertutup pada salinan yang diunduh
+        const modalIds = ['examGateModal', 'materiViewerModal', 'studentLoginModal', 'adminLoginModal', 'materialEditorModal', 'manualQuestionModal', 'editRekapModal', 'customConfirmModal'];
+        modalIds.forEach(id => {
+          const el = cloneDoc.querySelector('#' + id);
+          if (el) el.classList.add('hidden');
+        });
+        // Reset tampilan salinan agar mulai dari beranda saat dibuka siswa
+        const dashEl = cloneDoc.querySelector('#adminDashboardView');
+        const landEl = cloneDoc.querySelector('#landingView');
+        if (dashEl) dashEl.classList.add('hidden');
+        if (landEl) landEl.classList.remove('hidden');
+
+        // Simpan data tanpa status login admin aktif agar aman dibagikan ke siswa
+        const cleanStateForFile = {
+          ...appState,
+          session: { isLoggedIn: false, username: '', name: '', role: '' }
+        };
+        let emb = cloneDoc.querySelector('#embeddedAppStateData');
+        if (!emb) {
+          emb = document.createElement('script');
+          emb.id = 'embeddedAppStateData';
+          emb.type = 'application/json';
+          cloneDoc.querySelector('body').appendChild(emb);
+        }
+        emb.textContent = JSON.stringify(cleanStateForFile);
+
+        const fullHtml = '<!DOCTYPE html>\n' + cloneDoc.outerHTML;
+        const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'index.html';
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('Perubahan disimpan & file index.html terbaru siap diunggah ke GitHub!', 'success');
+      } else {
+        showToast('Semua perubahan berhasil disimpan!', 'success');
+      }
     }
 
     // =========================================================================
